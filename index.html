@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="熱帯雨林の小道をひたすら歩き続けるブラウザ3D散歩。時間が流れ、川や遺跡に出会い、夜は焚火を囲む。">
 <title>密林散歩</title>
+<meta name="claude:search" content="密林散歩：アマゾンのような熱帯雨林を自動で歩き続ける、眺めるための3D散歩。朝霧、木漏れ日、スコール、夕暮れ、夜の焚火と時間が流れ、鳥や虫の声、川、遺跡、青い蝶やイルカが現れる。Endless relaxing jungle walk simulator, ambient rainforest scene with day-night cycle and sound.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600;800&family=Zen+Kaku+Gothic+New:wght@400;500&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -91,6 +92,7 @@
 
   body.idle .hud, body.idle .ctrl { opacity: .18; }
   body.idle .ctrl:hover { opacity: 1; }
+  body.idle, body.idle #scene { cursor: none; }
 
   @media (max-width: 560px) {
     .hud .clock { font-size: 24px; }
@@ -276,6 +278,16 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
+// 色調：鮮やかすぎる緑を写真寄りに抑え、暗部を少し持ち上げ、白飛びをやわらげる
+THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 ACESFilmicToneMapping( vec3 color ) {', `vec3 ACESFilmicToneMapping( vec3 color ) {
+  {
+    float gl0 = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+    float gx = max( 0.0, color.g - max( color.r, color.b ) );
+    color += vec3( 0.16, -0.07, 0.08 ) * gx;
+    color = mix( vec3( gl0 ), color, 0.97 );
+    color = color / ( 1.0 + 0.5 * max( 0.0, gl0 - 0.2 ) );
+    color = max( color, vec3( 0.0 ) );
+  }`);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x88997a, 0.028);
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.08, 240);
@@ -517,8 +529,8 @@ function makeBarkTex() {
     const fiss = Math.pow(ridge, 7) * 0.8 + Math.pow(ridge2, 10) * 0.35;
     const h = 0.72 - fiss * 0.75 + plates * 0.18 + fine * 0.08;
     hgt[y * W + x] = h;
-    const lich = sstep(0.64, 0.74, pnoise(u * 7 + 0.3, v * 6, 7, 6)) * sstep(0.35, 0.6, h);
-    const moss = sstep(0.55, 0.78, pnoise(u * 3, v * 2 + 0.5, 3, 2)) * (0.5 + 0.5 * fine);
+    const lich = 0.16 * sstep(0.5, 0.8, pnoise(u * 40, v * 60, 40, 60)) * sstep(0.35, 0.6, h);
+    const moss = 0.45 * sstep(0.4, 0.9, pnoise(u * 24, v * 14, 24, 14)) * (0.4 + 0.6 * fine);
     const t = Math.max(0, Math.min(1, h));
     let r = 0.13 + t * 0.34, gg = 0.11 + t * 0.30, b = 0.085 + t * 0.25;
     r += (plates - .5) * 0.06; gg += (plates - .5) * 0.05;
@@ -565,7 +577,7 @@ const TX = { litter: makeLitterTex(), shaft: makeShaftTex(), dot: makeDotTex() }
 [TX.palm, TX.palmN] = makePalmTex(); [TX.tuft, TX.tuftN] = makeTuftTex(); [TX.bark, TX.barkN] = makeBarkTex(); [TX.palmTrunk, TX.palmTrunkN] = makePalmTrunkTex();
 
 /* ------------------------------------------------------------------ 風で揺れるシェーダ */
-const U = { uTime: { value: 0 }, uWind: { value: 1 } };
+const U = { uTime: { value: 0 }, uWind: { value: 1 }, uWet: { value: 0 } };
 const SWAY_DECL = 'uniform float uTime;\nuniform float uWind;\nuniform float uAmp;\nuniform float uFlutter;\n';
 const SWAY_BODY = `#include <begin_vertex>
   vec3 ipos = vec3(0.0);
@@ -600,25 +612,43 @@ const TRANS_GLSL = `#include <lights_fragment_end>
     #else
       shT = 0.45;
     #endif
+    reflectedLight.directDiffuse *= vec3(0.90, 0.95, 0.60);
     reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.0, 1.08, 0.62) * directionalLights[ 0 ].color * tr * shT * uTrans;
+  }
+  #endif
+  #if NUM_HEMI_LIGHTS > 0
+  { // 葉の裏側：空の光が葉を透けて、黄緑にほんのり明るい
+    vec3 upV = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    float under = max(0.0, -dot(geometry.normal, upV));
+    reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 1.12, 0.5) * hemisphereLights[ 0 ].skyColor * under * 0.45 * uTrans;
   }
   #endif`;
 function addLeafLook(mat, amp, flutter, aoMode, aoH, trans) {
   const su = { uAmp: { value: amp }, uFlutter: { value: flutter }, uAOMode: { value: aoMode }, uAOH: { value: aoH }, uTrans: { value: trans } };
   mat.onBeforeCompile = function (sh) {
-    Object.assign(sh.uniforms, { uTime: U.uTime, uWind: U.uWind }, su);
+    Object.assign(sh.uniforms, { uTime: U.uTime, uWind: U.uWind, uWet: U.uWet }, su);
     sh.vertexShader = SWAY_DECL + 'uniform float uAOMode;\nuniform float uAOH;\nvarying float vAO;\n' + sh.vertexShader.replace('#include <begin_vertex>', SWAY_BODY +
       '  vAO = uAOMode < 0.5 ? 1.0 : uAOMode < 1.5 ? mix(0.42, 1.0, smoothstep(0.0, uAOH, position.y)) : mix(0.5, 1.0, smoothstep(0.05, 0.45, length(position)));\n');
-    sh.fragmentShader = (lowQ ? '' : '#define LEAF_TRANS_SHADOW\n') + 'uniform float uTrans;\nvarying float vAO;\n' + sh.fragmentShader
+    sh.fragmentShader = (lowQ ? '' : '#define LEAF_TRANS_SHADOW\n') + 'uniform float uTrans;\nuniform float uWet;\nvarying float vAO;\n' + sh.fragmentShader
       .replace('#include <map_fragment>', '#include <map_fragment>\n  diffuseColor.rgb *= vAO;')
+      .replace('#include <alphatest_fragment>', lowQ ? '#include <alphatest_fragment>' : `
+  { // 葉の輪郭をなめらかに（MSAAの被覆率として渡す）
+    float aw = max(fwidth(diffuseColor.a), 0.0001);
+    diffuseColor.a = clamp((diffuseColor.a - ALPHATEST) / aw + 0.5, 0.0, 1.0);
+    if (diffuseColor.a < 0.02) discard;
+  }`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= 1.0 - 0.45 * uWet;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n  material.specularColor *= mix(0.42, 1.25, uWet); material.diffuseColor *= mix(1.0, 0.82, uWet);')
       .replace('#include <lights_fragment_end>', TRANS_GLSL);
   };
   return mat;
 }
 function foliage(map, nmap, amp, flutter, aoMode, aoH, trans, extra) {
   const m = new THREE.MeshStandardMaterial(Object.assign({ map, normalMap: nmap, normalScale: new THREE.Vector2(0.9, 0.9), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.5, metalness: 0, emissiveMap: map, emissive: new THREE.Color(0, 0, 0) }, extra || {}));
+  if (!lowQ) m.alphaToCoverage = true;
   addLeafLook(m, amp, flutter, aoMode, aoH, trans);
-  const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: 0.45, side: THREE.DoubleSide });
+  // 樹冠の影は葉を少し細らせて、木漏れ日が抜けるようにする
+  const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: aoMode === 2 ? 0.8 : 0.45, side: THREE.DoubleSide });
   addSway(dm, amp, flutter);
   return { m, dm };
 }
@@ -653,21 +683,30 @@ function addMoss(mat, o) {
     wp4 = instanceMatrix * wp4; wn0 = mat3(instanceMatrix) * wn0;
   #endif
   vWP = (modelMatrix * wp4).xyz; vWN = normalize(mat3(modelMatrix) * wn0);`);
-    sh.fragmentShader = 'uniform float uMUp; uniform float uMBase; uniform float uMSide; uniform float uLich; uniform float uBaseAO; uniform float uMAll;\nvarying float vLY;\nvarying vec3 vWP;\nvarying vec3 vWN;\n' + MVN3 + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+    sh.fragmentShader = 'uniform float uMUp; uniform float uMBase; uniform float uMSide; uniform float uLich; uniform float uBaseAO; uniform float uMAll;\nvarying float vLY;\nvarying vec3 vWP;\nvarying vec3 vWN;\nfloat gBarkMix = 0.0;\n' + MVN3 + sh.fragmentShader.replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vUv ).xyz * 2.0 - 1.0;', 'vec3 mapN = mix(texture2D( normalMap, vUv ).xyz, texture2D( normalMap, vUv * vec2(0.73, 0.57) + vec2(0.37, 0.21) ).xyz, gBarkMix) * 2.0 - 1.0;')).replace('#include <map_fragment>', `#include <map_fragment>
   {
     vec3 q = vWP;
     vec3 qm = mod(q, 512.0);
     float n1 = mvn3(qm * 0.9) * 0.65 + mvn3(qm * 2.3 + 5.1) * 0.35;
+    #ifdef USE_MAP
+      // 同じ模様の繰り返しを崩す：縮尺の違う2枚を場所ごとに混ぜる
+      gBarkMix = smoothstep(0.38, 0.62, n1);
+      vec3 alt = mapTexelToLinear(texture2D(map, vUv * vec2(0.73, 0.57) + vec2(0.37, 0.21))).rgb;
+      diffuseColor.rgb = mix(diffuseColor.rgb, alt * diffuse, gBarkMix);
+    #endif
     float n2 = mvn3(qm * 3.4 + 7.3);
     float n3 = mvn3(qm * 9.1 + 2.7);
     vec3 N = normalize(vWN);
     float m = uMUp * smoothstep(0.05, 0.6, N.y) + uMBase * (1.0 - smoothstep(0.0, 0.14, vLY)) + uMSide * smoothstep(0.1, 0.9, dot(N.xz, vec2(0.55, 0.83))) + uMAll;
-    m = clamp(m * smoothstep(0.34, 0.78, n1 * 0.75 + n2 * 0.3), 0.0, 1.0);
+    m = clamp(m * smoothstep(0.34, 0.78, n1 * 0.62 + n2 * 0.22 + n3 * 0.2), 0.0, 1.0);
     vec3 mossC = mix(vec3(0.045, 0.075, 0.012), vec3(0.16, 0.25, 0.025), n2 * 0.7 + n3 * 0.3);
     float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
     diffuseColor.rgb = mix(diffuseColor.rgb, mossC * (0.8 + lum * 2.0), m);
-    float li = uLich * smoothstep(0.64, 0.74, n3 * 0.65 + n2 * 0.4) * (1.0 - m) * 0.6;
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.32, 0.27) * (0.75 + 0.5 * n3), li);
+    float n4 = mvn3(qm * 27.0 + 1.9), n5 = mvn3(qm * 63.0 + 4.4);
+    float lz = smoothstep(0.42, 0.75, n1);
+    float li = uLich * lz * smoothstep(0.52, 0.72, n3 * 0.42 + n4 * 0.36 + n5 * 0.22) * (1.0 - m) * (0.35 + 0.65 * smoothstep(0.02, 0.12, lum));
+    diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.20, 0.225, 0.175), vec3(0.30, 0.31, 0.26), n5), li * 0.55);
+    diffuseColor.rgb *= 0.86 + 0.28 * n4;
     if (uBaseAO > 0.5) diffuseColor.rgb *= mix(0.5, 1.0, smoothstep(-0.02, 0.1, vLY));
   }`);
   };
@@ -723,20 +762,22 @@ function trunkGeo(flareAmt, lobes, vRep, plank, bend) {
     const flare = 1 + Math.exp(-y * (plank ? 9 : 15)) * (flareAmt * (plank ? 0.12 : 0.3) + flareAmt * lobe);
     const r = (1 - 0.5 * y) * flare * (1 + 0.05 * Math.sin(y * 37 + ang * 3));
     p.setXYZ(i, x * r + Math.sin(y * 3.1) * 0.35 + (bend || 0) * y * y, y, z * r);
-    uv.setXY(i, uv.getX(i) * 3, y * vRep);
+    uv.setXY(i, uv.getX(i) * (plank ? 6 : 3), y * vRep * (plank ? 1.25 : 1));
   }
   g.computeVertexNormals();
   return g;
 }
 function branchGeo() { const g = new THREE.CylinderGeometry(0.5, 1, 1, 6, 1, true); g.translate(0, 0.5, 0); return g; }
 function clusterGeo(seed) {
-  const gb = new GB(), nrm = [], rnd = mulberry(seed || 33), center = new V3(0, -0.35, 0), nq = 9 + (rnd() * 5 | 0);
+  const gb = new GB(), nrm = [], rnd = mulberry(seed || 33), center = new V3(0, -0.35, 0), nc = 8 + (rnd() * 4 | 0), nq = nc + (lowQ ? 3 : 6);
   for (let q = 0; q < nq; q++) {
-    const c = new V3((rnd() - .5) * .62, (rnd() - .5) * .34, (rnd() - .5) * .62);
+    // 芯のまわりに、外へ張り出して少し垂れる小枝を足して、玉のような輪郭を崩す
+    const spray = q >= nc, sa = rnd() * 6.283, sr = 0.5 + rnd() * 0.28;
+    const c = spray ? new V3(Math.cos(sa) * sr, (rnd() - .55) * .34, Math.sin(sa) * sr) : new V3((rnd() - .5) * .66, (rnd() - .5) * .30, (rnd() - .5) * .66);
     const n = new V3(rnd() - .5, rnd() * 1.2 - 0.2, rnd() - .5).normalize();
     const t = new V3().crossVectors(n, Math.abs(n.y) < .9 ? new V3(0, 1, 0) : new V3(1, 0, 0)).normalize();
     const b = new V3().crossVectors(n, t);
-    const s = (0.44 + rnd() * 0.26) / 2, ids = [];
+    const s = (spray ? 0.26 + rnd() * 0.14 : 0.42 + rnd() * 0.24) / 2, ids = [];
     for (const [a, bb, u, v] of [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]]) {
       const p = c.clone().addScaledVector(t, a * s).addScaledVector(b, bb * s);
       ids.push(gb.v(p.x, p.y, p.z, u, v));
@@ -763,9 +804,14 @@ function bigLeafGeo(seed) {
     const theta = i / n * Math.PI * 2 + rnd() * 0.6, h = 0.45 + rnd() * 0.5;
     const top = [Math.cos(theta) * h * 0.3, h, Math.sin(theta) * h * 0.3];
     for (const rot of [0, Math.PI / 2]) {
-      const sx = Math.cos(rot) * 0.018, sz = Math.sin(rot) * 0.018;
-      const a = gb.v(-sx, 0, -sz, 0.5, 0.0), b = gb.v(sx, 0, sz, 0.52, 0.0), c = gb.v(top[0] + sx, top[1], top[2] + sz, 0.52, 0.03), d = gb.v(top[0] - sx, top[1], top[2] - sz, 0.5, 0.03);
-      gb.q(a, b, c, d);
+      // 葉柄：根元が太く先が細い、外へ反る茎
+      const wx = Math.cos(rot), wz = Math.sin(rot); let pa = -1, pb = -1;
+      for (let k = 0; k <= 3; k++) {
+        const t = k / 3, w = 0.0125 - 0.0075 * t, bow = t * t;
+        const a = gb.v(top[0] * bow - wx * w, top[1] * t, top[2] * bow - wz * w, 0.5, 0.03 * t), b = gb.v(top[0] * bow + wx * w, top[1] * t, top[2] * bow + wz * w, 0.52, 0.03 * t);
+        if (k) gb.q(pa, pb, b, a);
+        pa = a; pb = b;
+      }
     }
     const L = 0.6 + rnd() * 0.45;
     strip(gb, 5, frondFn(top, theta + (rnd() - .5) * .3, 0.15 + rnd() * 0.45, L, L * 0.62, 0.45 + rnd() * 0.25, (rnd() - .5) * 0.5, 0.04));
@@ -819,7 +865,7 @@ function lianaGeo() {
 function logGeo() {
   const g = new THREE.CylinderGeometry(1, 1, 1, 12, 6, false);
   g.rotateZ(Math.PI / 2);
-  const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2, uv.getY(i) * 3);
+  const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2, uv.getY(i) * 6);
   return g;
 }
 function rootGeo(seed) {
@@ -1557,8 +1603,17 @@ const charMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0x120d0a
     tg.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: new THREE.Color(0x6a6048).convertSRGBToLinear() })));
   }
   // 荷物と鍋
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.5, 0.24), new THREE.MeshStandardMaterial({ color: new THREE.Color(0x4a3a28).convertSRGBToLinear(), roughness: 0.9 }));
-  pack.position.set(-1.9, 0.25, 1.15); pack.rotation.y = 0.4; pack.castShadow = true; campGroup.add(pack);
+  const packG = new THREE.Group();
+  {
+    // 丸みのある布のザック：本体・雨ぶた・前ポケット・丸めた寝具
+    const soft = (w, h, d, n) => { const g = new THREE.SphereGeometry(1, 24, 18), p = g.attributes.position; for (let i = 0; i < p.count; i++) { const e = v => Math.sign(v) * Math.pow(Math.abs(v), n); p.setXYZ(i, e(p.getX(i)) * w * (1 + 0.04 * Math.sin(p.getY(i) * 9)), e(p.getY(i)) * h, e(p.getZ(i)) * d); } g.computeVertexNormals(); return g; };
+    const clo = h => new THREE.MeshStandardMaterial({ color: new THREE.Color(h).convertSRGBToLinear(), roughness: 0.95 }), A = clo(0x3d3a26), B = clo(0x2c2a1d), D = clo(0x5a4630);
+    const add = (g, m, x, y, z, rz) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); if (rz) o.rotation.z = rz; o.castShadow = o.receiveShadow = true; packG.add(o); };
+    add(soft(0.17, 0.25, 0.12, 0.62), A, 0, 0.24, 0); add(soft(0.18, 0.06, 0.135, 0.6), B, 0, 0.47, 0.01); add(soft(0.12, 0.10, 0.05, 0.6), B, 0, 0.17, 0.12);
+    add(new THREE.CylinderGeometry(0.065, 0.065, 0.42, 14), D, 0, 0.57, -0.01, Math.PI / 2);
+    for (const sx of [-0.09, 0.09]) add(new THREE.BoxGeometry(0.022, 0.42, 0.012), D, sx, 0.3, 0.128);
+  }
+  packG.position.set(-1.9, 0, 1.15); packG.rotation.set(-0.12, 0.4, 0.05); campGroup.add(packG);
   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.18, 14), new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.45, metalness: 0.7 }));
   pot.position.set(0.66, 0.2, 0.52); pot.material.color.setRGB(0.05, 0.045, 0.04); pot.material.roughness = 0.6; pot.castShadow = true; campGroup.add(pot);
 }
@@ -1580,12 +1635,12 @@ function flameMat(seed) {
         float xd = x + (n - 0.5) * 0.5 * y + sin(t * 3.1 + uSeed + y * 4.0) * 0.03 * y;
         float width = mix(0.42, 0.05, pow(y, 0.7));
         float body = 1.0 - smoothstep(width * 0.35, width, abs(xd));
-        float f = body * (1.55 - y * 1.2) + (n2 - 0.5) * 0.8;
-        float a = smoothstep(0.16, 0.46, f) * smoothstep(0.0, 0.06, y) * uLevel * smoothstep(0.12, 0.55, vFace) * (1.0 - smoothstep(0.72, 0.98, y));
+        float f = body * (1.55 - y * 1.2) + (n2 - 0.5) * 0.8 * smoothstep(0.0, 0.35, body);
+        float a = smoothstep(0.16, 0.46, f) * smoothstep(0.0, 0.06, y) * uLevel * smoothstep(0.12, 0.55, vFace) * (1.0 - smoothstep(0.72, 0.98, y)) * (1.0 - smoothstep(0.30, 0.47, abs(x)));
         vec3 c = mix(vec3(0.5, 0.06, 0.01), vec3(1.0, 0.38, 0.05), smoothstep(0.22, 0.55, f));
-        c = mix(c, vec3(1.0, 0.72, 0.3), smoothstep(0.55, 0.9, f));
-        c = mix(c, vec3(1.0, 0.92, 0.72), smoothstep(0.9, 1.2, f));
-        gl_FragColor = vec4(c * a * 0.62, a);
+        c = mix(c, vec3(1.0, 0.56, 0.14), smoothstep(0.55, 0.9, f));
+        c = mix(c, vec3(1.0, 0.74, 0.34), smoothstep(0.95, 1.3, f));
+        gl_FragColor = vec4(c * a * mix(0.40, 0.58, smoothstep(0.1, 0.5, y)), a);
       }`
   });
 }
@@ -1650,7 +1705,7 @@ function campTick(night, dt) {
 }
 const FA = { amp: 0, pan: 0 };
 function fireUpdate(dt) {
-  if (!camp.on) { FA.amp = 0; fireSpot.intensity = 0; if (!lowQ) fireSpot.shadow.autoUpdate = false; return; }
+  if (!camp.on) { FOL.bigleaf.m.normalScale.set(0.6, 0.6); FA.amp = 0; fireSpot.intensity = 0; if (!lowQ) fireSpot.shadow.autoUpdate = false; return; }
   const L = camp.level, fl = 0.8 + 0.12 * Math.sin(T * 13.1) + 0.08 * Math.sin(T * 23.7 + 1.3) + 0.1 * (vnoise(T * 6, 3.3) - 0.5) * 2;
   flameU.uTime.value = T; flameU.uLevel.value = Math.min(1, L * 1.1);
   fireLight.position.set(camp.x + Math.sin(T * 7) * 0.05, camp.y + 1.2 + Math.sin(T * 9) * 0.04, camp.z);
@@ -1658,6 +1713,7 @@ function fireUpdate(dt) {
   { const ax = camp.x - camp.seatX, az = camp.z - camp.seatZ, al = Math.hypot(ax, az) || 1;
     fireSpot.position.set(camp.x, camp.y + 0.9, camp.z); fireSpot.target.position.set(camp.x + ax / al * 6, camp.y - 0.3, camp.z + az / al * 6); fireSpot.target.updateMatrixWorld();
     fireSpot.intensity = lowQ ? 0 : L * 1.6 * fl; if (!lowQ) { fireSpot.shadow.autoUpdate = L > 0.02; fireSpot.shadow.needsUpdate = L > 0.02; } }
+  { const ns = 0.6 - 0.42 * L; FOL.bigleaf.m.normalScale.set(ns, ns); } // 低い位置の火で葉脈が縞に見えないように
   fireGlow.material.opacity = L * 0.16 * fl;
   coalMat.emissiveIntensity = (0.15 + L * 0.8) * fl * (camp.level > 0.01 ? 1 : 0);
   charMat.emissiveIntensity = (0.1 + L * 1.1) * fl;
@@ -1723,10 +1779,10 @@ const KF = [
   kf(0, NIGHT),
   kf(4.4, NIGHT),
   kf(5.5, ['#1c2944', '#6b5a5a', '#3a4040', '#c98a5a', 0.25, '#445066', '#141410', 0.45, 1.15, 0, 0.25, 0.7, 0, 0.5, 0.036]),
-  kf(6.5, ['#3d6a9a', '#eab080', '#a4a27e', '#ffb878', 1.9, '#9aaeb0', '#34401e', 0.62, 1.08, 1, 0, 1, 0.2, 0, 0.042]),
-  kf(8, ['#6f9fd0', '#dfead0', '#7c9858', '#fff0d0', 3.9, '#b4ccaa', '#34501a', 0.46, 1.14, 1, 0, 0.8, 0.5, 0, 0.03]),
-  kf(12, ['#5f94d0', '#dbe8cc', '#7e9c58', '#fff8e8', 4.2, '#bcd2b0', '#38561a', 0.48, 1.1, 0.9, 0, 0.4, 1, 0, 0.028]),
-  kf(16, ['#6392c8', '#e6e6c8', '#849656', '#ffe6b8', 3.9, '#b8c6a8', '#3c4e18', 0.46, 1.12, 1, 0, 0.6, 0.8, 0, 0.03]),
+  kf(6.5, ['#3d6a9a', '#eab080', '#aaa592', '#ffb878', 1.9, '#a2b0b8', '#3c4028', 0.74, 1.08, 1, 0, 1, 0.2, 0, 0.042]),
+  kf(8, ['#6f9fd0', '#e2eadc', '#95a18c', '#fff0d0', 4.0, '#bccabc', '#434c2a', 0.66, 1.28, 1, 0, 0.8, 0.5, 0, 0.03]),
+  kf(12, ['#5f94d0', '#dfe8dc', '#9aa692', '#fff8e8', 4.2, '#c2d0c4', '#48522c', 0.70, 1.26, 0.9, 0, 0.4, 1, 0, 0.028]),
+  kf(16, ['#6392c8', '#e8e6d2', '#9a9f82', '#ffe6b8', 4.0, '#bec6b2', '#4a4c28', 0.66, 1.24, 1, 0, 0.6, 0.8, 0, 0.03]),
   kf(17.5, ['#3b5d8c', '#e8a060', '#7e7458', '#ff9a50', 1.9, '#8a8aa0', '#2e2a16', 0.56, 1.05, 1, 0, 0.8, 0.5, 0, 0.033]),
   kf(18.5, ['#25304f', '#b0605a', '#4a3e40', '#ff6a3a', 0.45, '#4a4a66', '#1a1410', 0.46, 1.12, 0.15, 0.25, 0.3, 0.2, 0.4, 0.031]),
   kf(19.6, NIGHT),
@@ -2203,7 +2259,7 @@ const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= 2 * Math.PI;
 /* ------------------------------------------------------------------ UI */
 const $ = id => document.getElementById(id);
 const intro = $('intro'), ctrl = $('ctrl');
-function begin(sound) { intro.hidden = true; ctrl.hidden = false; if (sound) setSound(true); armIdle(); }
+function begin(sound) { intro.hidden = true; ctrl.hidden = false; if (sound) setSound(true); armIdle(); keepAwake(); }
 $('startSound').addEventListener('click', () => begin(true));
 $('startMute').addEventListener('click', () => begin(false));
 $('bSound').addEventListener('click', () => { setSound(!AU.on); $('volNote').hidden = AU.on; });
@@ -2247,6 +2303,13 @@ $('bFull').addEventListener('click', () => {
     else { const p = document.documentElement.requestFullscreen(); if (p && p.catch) p.catch(() => { $('bFull').hidden = true; }); }
   } catch (e) { $('bFull').hidden = true; }
 });
+// 眺めている間は画面を消灯させない（対応ブラウザのみ。使えなければ何もしない）
+let wakeLock = null;
+async function keepAwake() {
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || wakeLock || !intro.hidden) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch (e) { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', keepAwake);
 let idleTimer = 0;
 function armIdle() { document.body.classList.remove('idle'); clearTimeout(idleTimer); if (intro.hidden) idleTimer = setTimeout(() => document.body.classList.add('idle'), 5000); }
 ['pointermove', 'pointerdown', 'keydown'].forEach(ev => addEventListener(ev, armIdle, { passive: true }));
@@ -2422,25 +2485,35 @@ const morphoTex = (() => {
   g.fillStyle = 'rgba(255,255,255,.8)'; for (const [x, y] of [[105, 40], [110, 58], [96, 96], [80, 108]]) { g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); }
   g.restore(); return toTex(c);
 })();
-const morpho = new THREE.Group(), wingG = new THREE.PlaneGeometry(0.1, 0.1); wingG.translate(0.05, 0, 0);
-const wMat = new THREE.MeshStandardMaterial({ map: morphoTex, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.3, emissive: new THREE.Color(0.05, 0.25, 0.9), emissiveMap: morphoTex, emissiveIntensity: 0.6 });
+const morpho = new THREE.Group(), wingG = new THREE.PlaneGeometry(0.085, 0.1); wingG.translate(0.0425, 0, 0);
+const wMat = new THREE.MeshStandardMaterial({ map: morphoTex, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.7, color: 0x9ab8ff, emissive: new THREE.Color(0.08, 0.3, 1.0), emissiveMap: morphoTex, emissiveIntensity: 0.55 });
 const wL = new THREE.Mesh(wingG, wMat), wR = new THREE.Mesh(wingG, wMat); wR.scale.x = -1; wL.rotation.x = wR.rotation.x = -Math.PI / 2;
-const wLp = new THREE.Group(), wRp = new THREE.Group(); wLp.add(wL); wRp.add(wR); morpho.add(wLp, wRp); morpho.visible = false; scene.add(morpho);
+const wLp = new THREE.Group(), wRp = new THREE.Group(); wLp.add(wL); wRp.add(wR); morpho.add(wLp, wRp); morpho.scale.setScalar(1.2); morpho.visible = false; scene.add(morpho);
 const bfly = { on: false, t: 0, a: new V3(), b: new V3(), dur: 7 };
+// 歩く人の少し前を、右から左（または逆）へひらひらと横切り、最後は木々の上へ抜ける
 function startMorpho() {
-  const f = camFwd(), cp = camera.position, fw = 2.5 + Math.random() * 3, s = Math.random() < .5 ? -1 : 1;
-  bfly.a.set(cp.x + f.x * fw + f.z * 4 * s, 0, cp.z + f.z * fw - f.x * 4 * s);
-  bfly.b.set(cp.x + f.x * (fw + 4) - f.z * 4 * s, 0, cp.z + f.z * (fw + 4) + f.x * 4 * s);
-  bfly.on = true; bfly.t = 0; bfly.dur = 6 + Math.random() * 3; morpho.visible = true;
+  bfly.on = true; bfly.t = 0; bfly.dur = 9 + Math.random() * 4; bfly.s = Math.random() < .5 ? -1 : 1;
+  bfly.d = 3.2 + Math.random() * 1.6; bfly.ph = Math.random() * 6; bfly.yaw = camera.rotation.y; bfly.flap = 0; bfly.init = false; morpho.visible = true;
 }
 function updateMorpho(dt) {
   if (!bfly.on) return;
-  bfly.t += dt; const k = bfly.t / bfly.dur;
+  bfly.t += dt; const t = bfly.t, k = t / bfly.dur;
   if (k >= 1) { bfly.on = false; morpho.visible = false; return; }
-  const x = bfly.a.x + (bfly.b.x - bfly.a.x) * k + Math.sin(bfly.t * 2.3) * 0.6, z = bfly.a.z + (bfly.b.z - bfly.a.z) * k + Math.cos(bfly.t * 1.7) * 0.6;
-  const y = camera.position.y - 0.35 + 0.35 * Math.sin(bfly.t * 1.9) + 0.12 * Math.sin(bfly.t * 9);
-  morpho.position.set(x, y, z); morpho.rotation.y = Math.atan2(bfly.b.x - bfly.a.x, bfly.b.z - bfly.a.z) + Math.PI / 2 * 0;
-  const fl = 0.15 + 1.1 * Math.abs(Math.sin(bfly.t * 11));
+  // 視線の向きをゆっくり追う基準方向の上に、横切る軌道を置く
+  bfly.yaw += angDiff(camera.rotation.y, bfly.yaw) * Math.min(1, dt * 0.9);
+  const half = Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect), d = bfly.d + 2.2 * k + 0.5 * Math.sin(t * 0.9 + bfly.ph);
+  const a = bfly.yaw + bfly.s * (half * 1.25) * (1 - 2 * k) + 0.10 * Math.sin(t * 1.7 + bfly.ph) + 0.05 * Math.sin(t * 3.9);
+  const x = camera.position.x - Math.sin(a) * d, z = camera.position.z - Math.cos(a) * d;
+  const y = Math.max(H(x, z) + 0.7, camera.position.y - 0.25 + 0.32 * Math.sin(t * 1.4 + bfly.ph) + 0.10 * Math.sin(t * 5.3) + 1.6 * Math.pow(Math.max(0, k - 0.7) / 0.3, 2));
+  if (bfly.init) {
+    const vx = x - morpho.position.x, vz = z - morpho.position.z;
+    if (vx * vx + vz * vz > 1e-6) morpho.rotation.y += angDiff(Math.atan2(vx, vz), morpho.rotation.y) * Math.min(1, dt * 5);
+  }
+  bfly.init = true; morpho.position.set(x, y, z);
+  // 数回羽ばたいては、羽を開いて滑空する
+  const glide = sstep(0.55, 0.85, Math.sin(t * 1.5 + bfly.ph)), fl = 0.12 + (1 - glide) * 1.15 * Math.abs(Math.sin(t * 13));
+  morpho.position.y += (1 - glide) * 0.03 * Math.sin(t * 26);
+  morpho.rotation.x = -0.12 + 0.1 * Math.sin(t * 2.2); morpho.rotation.z = 0.18 * Math.sin(t * 1.3);
   wLp.rotation.z = fl; wRp.rotation.z = -fl;
 }
 
@@ -2508,13 +2581,36 @@ function updateGlows(dt) {
 }
 
 // 川のイルカ（息つぎの音と水面の波紋、ピンクの背中）
-const rings = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 48), new THREE.MeshBasicMaterial({ color: 0xd8d0c0, transparent: true, opacity: 0, depthWrite: false })); m.rotation.x = -Math.PI / 2; m.visible = false; scene.add(m); return m; });
-const dolBack = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), new THREE.MeshStandardMaterial({ color: new THREE.Color(0xb08a88).convertSRGBToLinear(), roughness: 0.35 }));
-dolBack.scale.set(0.9, 0.22, 0.28); dolBack.visible = false; scene.add(dolBack);
+// 波紋：にじんだ同心の輪（向きによって濃淡があり、途切れる）
+const ringTex = (() => {
+  const S = 256, c = cv(S, S), g = c.getContext('2d'), img = g.createImageData(S, S), d = img.data;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const dx = (x - S / 2) / (S / 2), dy = (y - S / 2) / (S / 2), r = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+    let v = 0; for (const [q, w, k] of [[0.88, 0.035, 1], [0.74, 0.03, 0.6], [0.61, 0.025, 0.35]]) v += k * Math.exp(-Math.pow((r - q - 0.012 * Math.sin(a * 5 + q * 20)) / w, 2));
+    v *= 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(a * 2 + 0.8 + r * 3), 1.5);
+    const i = (y * S + x) * 4; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.min(1, v) * 255 * (r < 1 ? 1 : 0);
+  }
+  g.putImageData(img, 0, 0); return toTex(c, false, false);
+})();
+const rings = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.2), new THREE.MeshBasicMaterial({ map: ringTex, color: 0xb8b0a0, transparent: true, opacity: 0, depthWrite: false })); m.rotation.x = -Math.PI / 2; m.visible = false; scene.add(m); return m; });
+const dolBack = (() => {
+  // 水面に出る背中：なだらかな背びれの峰がある、濡れた灰桃色の体
+  const g = new THREE.SphereGeometry(1, 40, 24), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const taper = 1 - 0.35 * sstep(0.1, 1, x) - 0.5 * sstep(0.2, 1, -x);
+    y *= 0.24 * taper; z *= 0.24 * taper;
+    if (y > 0) y += 0.10 * Math.exp(-Math.pow((x + 0.12) / 0.26, 2)) * Math.exp(-Math.pow(z / 0.07, 2));
+    p.setXYZ(i, x * 0.95, y - 0.10 * x * x, z);
+  }
+  g.computeVertexNormals();
+  return new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color(0x7a625c).convertSRGBToLinear(), roughness: 0.42 }));
+})();
+dolBack.receiveShadow = true; dolBack.rotation.order = 'YXZ'; dolBack.visible = false; scene.add(dolBack);
 const dol = { on: false, t: 0, x: 0, y: 0, z: 0, yaw: 0 };
 function startDolphin() {
   const z = st.z - 4 - Math.random() * 14, hw = riverHW(z), x = riverX(z) + (Math.random() - .5) * hw * 1.1;
-  Object.assign(dol, { on: true, t: 0, x, y: waterY(z), z, yaw: Math.random() * 6.28 });
+  Object.assign(dol, { on: true, t: 0, x, y: waterY(z), z, yaw: (Math.random() < .5 ? 1 : -1) * Math.PI / 2 + (Math.random() - .5) * 0.8 });
   rings.forEach(r => { r.position.set(x, dol.y + 0.03, z); r.visible = true; });
   dolBack.visible = true; dolBack.rotation.y = dol.yaw;
   sfxDolphin(x - st.x, z - st.z);
@@ -2522,10 +2618,12 @@ function startDolphin() {
 function updateDolphin(dt) {
   if (!dol.on) return;
   dol.t += dt;
-  const b = dol.t < 1.4 ? Math.sin(Math.PI * dol.t / 1.4) : 0;
-  dolBack.position.set(dol.x + Math.sin(dol.yaw) * dol.t * 0.6, dol.y - 0.18 + b * 0.26, dol.z + Math.cos(dol.yaw) * dol.t * 0.6);
+  const b = dol.t < 1.8 ? Math.sin(Math.PI * dol.t / 1.8) : 0;
+  // 頭から出て、背を丸めて潜る
+  dolBack.position.set(dol.x + Math.cos(dol.yaw) * dol.t * 0.8, dol.y - 0.30 + b * 0.32, dol.z - Math.sin(dol.yaw) * dol.t * 0.8);
+  dolBack.rotation.z = 0.30 - 0.5 * Math.min(1, dol.t / 1.8);
   dolBack.visible = b > 0.02;
-  rings.forEach((r, i) => { const t = dol.t - i * 0.6; const s = 0.2 + Math.max(0, t) * 1.1; r.scale.set(s, s, 1); r.material.opacity = t > 0 ? 0.3 * Math.max(0, 1 - t / 3.2) : 0; });
+  rings.forEach((r, i) => { const t = dol.t - i * 0.6; const s = 0.2 + Math.max(0, t) * 1.1; r.scale.set(s, s, 1); r.material.opacity = t > 0 ? 0.42 * Math.max(0, 1 - t / 3.4) : 0; });
   if (dol.t > 4.5) { dol.on = false; rings.forEach(r => r.visible = false); dolBack.visible = false; }
 }
 
@@ -2562,8 +2660,9 @@ function updateEvents(dt, night, prox) {
 
 /* ------------------------------------------------------------------ メインループ */
 const sunDir = new V3(), moonDir = new V3(), lightDir = new V3(), fwd = new V3(), tmpV = new V3(), right = new V3();
+const RAINC = new THREE.Color(0x8d989c).convertSRGBToLinear();
 const lx = new V3(), ly = new V3(), glow = new THREE.Color();
-let last = performance.now(), hudAcc = 1, fpsAcc = 0, fpsN = 0, fpsChecked = 0, prevStepSign = 1;
+let last = performance.now(), hudAcc = 1, fpsAcc = 0, fpsN = 0, fpsLast = 0, slowN = 0, prevStepSign = 1;
 const hudClock = $('clock'), hudPhase = $('phase'), hudDist = $('dist');
 let shaftsInit = false;
 
@@ -2574,6 +2673,8 @@ function frame(now) {
   { const nh = hour + dt * SPEEDS[speedIdx].k; if (nh >= 24) dayN++; hour = nh % 24; }
   const env = envAt(hour);
   rainL += (rainAt(hour, dayN) - rainL) * Math.min(1, dt * 0.25);
+  // 葉の濡れ：雨で濡れ、やんでもしばらく乾かない
+  U.uWet.value += rainL > U.uWet.value ? (rainL - U.uWet.value) * Math.min(1, dt * 0.15) : -Math.min(U.uWet.value, dt / 90);
 
   // 風
   const gust = clamp(0.35 + 0.65 * vnoise(T * 0.12, 3.7) * (0.6 + 0.4 * Math.sin(T * 0.05)), 0, 1);
@@ -2709,9 +2810,9 @@ function frame(now) {
   if (sunDir.y > 0) { lightDir.copy(sunDir); lf = sstep(0, 0.09, sunDir.y); }
   else { lightDir.copy(moonDir); lf = sstep(0, 0.09, moonDir.y); }
   sun.color.copy(env.sun); sun.intensity = env.sunI * lf * (1 - 0.75 * rainL);
-  hemi.color.copy(env.hs); hemi.groundColor.copy(env.hg); hemi.intensity = env.hI * (1 - 0.3 * rainL) + EV.flash * 2.2;
+  hemi.color.copy(env.hs); hemi.groundColor.copy(env.hg); hemi.intensity = env.hI * (1 - 0.08 * rainL) + EV.flash * 1.5;
   renderer.toneMappingExposure = env.exp;
-  scene.fog.color.copy(env.fog).multiplyScalar(1 - 0.35 * rainL).lerp(env.hor, 0.35 * EV.mist); scene.fog.density = env.fogD * (1 + 0.8 * rainL) * (1 + 2.3 * EV.mist);
+  scene.fog.color.copy(env.fog).lerp(RAINC, 0.75 * rainL).multiplyScalar(1 - 0.3 * rainL).lerp(env.hor, 0.35 * EV.mist); scene.fog.density = env.fogD * (1 + 0.8 * rainL) * (1 + 2.3 * EV.mist);
   if (EV.flash > 0.01) scene.fog.color.lerp(new THREE.Color(0.7, 0.75, 0.9), EV.flash * 0.6);
   updateRain(dt);
 
@@ -2849,14 +2950,16 @@ function frame(now) {
     hudPhase.textContent = phaseName(hour) + (rainL > 0.3 ? '・スコール' : EV.mist > 0.4 ? '・朝霧' : '');
     hudDist.textContent = '歩いた距離 ' + (st.dist / 1000).toFixed(2) + ' km ・ ' + (manual ? '手動' : walkMode === 'camp' ? (camp.sat ? '野営・焚火' : '野営地へ') : walkMode === 'trail' ? '小道' : walkMode === 'forest' ? '木々の間' : '小道へ戻る');
   }
-  // 重い端末では解像度を下げる
-  if (fpsChecked < 3 && T > 2) {
-    fpsAcc += dt; fpsN++;
+  // 重いときは解像度を下げる（開始直後だけでなく、夜の焚火や雨で重くなったときも）。実時間で測る
+  if (T > 2) {
+    const real = now - fpsLast; fpsLast = now;
+    if (real > 0 && real < 1000) { fpsAcc += real / 1000; fpsN++; } // タブを離れていた間は数えない
     if (fpsAcc > 3) {
-      const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; fpsChecked++;
-      if (fps < 32 && pixelRatio > 0.75) { pixelRatio = Math.max(0.75, pixelRatio * 0.75); renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight, false); sizeRT(); }
+      const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
+      slowN = fps < 32 ? slowN + 1 : 0;
+      if (slowN >= 2 && pixelRatio > 0.75) { slowN = 0; pixelRatio = Math.max(0.75, pixelRatio * 0.8); renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight, false); sizeRT(); }
     }
-  }
+  } else fpsLast = now;
 }
 requestAnimationFrame(frame);
 })();
