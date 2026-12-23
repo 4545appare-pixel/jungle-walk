@@ -2660,6 +2660,21 @@ function updateEvents(dt, night, prox) {
 
 /* ------------------------------------------------------------------ メインループ */
 const sunDir = new V3(), moonDir = new V3(), lightDir = new V3(), fwd = new V3(), tmpV = new V3(), right = new V3();
+// 焚火・蝶・イルカ・雨などを最初に一度だけ描いておき、初めて現れた瞬間に固まるのを防ぐ
+let warmed = false;
+function warmUp() {
+  const hid = [], cul = [];
+  scene.traverse(o => { if (!o.visible) { hid.push(o); o.visible = true; } if (o.frustumCulled) { cul.push(o); o.frustumCulled = false; } });
+  renderer.shadowMap.needsUpdate = true; if (!lowQ) fireSpot.shadow.needsUpdate = true;
+  try {
+    if (Q.refl) {
+      water.visible = false; renderer.setRenderTarget(reflRT); renderer.toneMapping = THREE.NoToneMapping; renderer.clippingPlanes = [clipPlane];
+      renderer.render(scene, camera);
+      renderer.clippingPlanes = []; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.setRenderTarget(null); water.visible = true;
+    }
+    renderer.render(scene, camera);
+  } finally { hid.forEach(o => { o.visible = false; }); cul.forEach(o => { o.frustumCulled = true; }); }
+}
 const RAINC = new THREE.Color(0x8d989c).convertSRGBToLinear();
 const lx = new V3(), ly = new V3(), glow = new THREE.Color();
 let last = performance.now(), hudAcc = 1, fpsLast = 0, prevStepSign = 1;
@@ -2910,6 +2925,7 @@ function frame(now) {
   waterMat.uniforms.skyCol.value.copy(env.hor);
   waterMat.uniforms.amb.value = env.hI * 0.55 + (sunDir.y > 0 ? env.sunI * lf * 0.12 : 0.02);
 
+  if (!warmed) { warmed = true; warmUp(); }
   renderer.shadowMap.needsUpdate = true;
   const rdx = riverX(st.z) - st.x, dWater = Math.max(0, Math.abs(rdx) - riverHW(st.z));
   if (Q.refl && dWater < 45) {
