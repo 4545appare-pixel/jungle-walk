@@ -2662,13 +2662,13 @@ function updateEvents(dt, night, prox) {
 const sunDir = new V3(), moonDir = new V3(), lightDir = new V3(), fwd = new V3(), tmpV = new V3(), right = new V3();
 const RAINC = new THREE.Color(0x8d989c).convertSRGBToLinear();
 const lx = new V3(), ly = new V3(), glow = new THREE.Color();
-let last = performance.now(), hudAcc = 1, fpsAcc = 0, fpsN = 0, fpsLast = 0, slowN = 0, prevStepSign = 1;
+let last = performance.now(), hudAcc = 1, fpsLast = 0, prevStepSign = 1;
 const hudClock = $('clock'), hudPhase = $('phase'), hudDist = $('dist');
 let shaftsInit = false;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = now;
   T += dt;
   { const nh = hour + dt * SPEEDS[speedIdx].k; if (nh >= 24) dayN++; hour = nh % 24; }
   const env = envAt(hour);
@@ -2950,16 +2950,33 @@ function frame(now) {
     hudPhase.textContent = phaseName(hour) + (rainL > 0.3 ? '・スコール' : EV.mist > 0.4 ? '・朝霧' : '');
     hudDist.textContent = '歩いた距離 ' + (st.dist / 1000).toFixed(2) + ' km ・ ' + (manual ? '手動' : walkMode === 'camp' ? (camp.sat ? '野営・焚火' : '野営地へ') : walkMode === 'trail' ? '小道' : walkMode === 'forest' ? '木々の間' : '小道へ戻る');
   }
-  // 重いときは解像度を下げる（開始直後だけでなく、夜の焚火や雨で重くなったときも）。実時間で測る
-  if (T > 2) {
-    const real = now - fpsLast; fpsLast = now;
-    if (real > 0 && real < 1000) { fpsAcc += real / 1000; fpsN++; } // タブを離れていた間は数えない
-    if (fpsAcc > 3) {
-      const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
-      slowN = fps < 32 ? slowN + 1 : 0;
-      if (slowN >= 2 && pixelRatio > 0.75) { slowN = 0; pixelRatio = Math.max(0.75, pixelRatio * 0.8); renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight, false); sizeRT(); }
+  if (T > 2) perfTick(now - fpsLast);
+  fpsLast = now;
+}
+// 重いときだけ解像度を下げ、軽くなったら戻す。
+// 窓が隠れてブラウザが動きを落としただけのとき（下げても速くならないとき）は、すぐ元の解像度へ戻す
+const PF = { acc: 0, n: 0, slow: 0, good: 0, wait: 5, before: 0, check: 0, lock: 0, raised: 99 };
+function setPR(v) { pixelRatio = v; renderer.setPixelRatio(v); renderer.setSize(innerWidth, innerHeight, false); sizeRT(); }
+function perfTick(real) {
+  if (!(real > 0 && real < 400)) { PF.acc = PF.n = PF.slow = 0; return; } // 止まっていた間は数えない
+  PF.acc += real / 1000; PF.n++;
+  if (PF.acc < 3) return;
+  const fps = PF.n / PF.acc; PF.acc = PF.n = 0;
+  if (PF.lock > 0) PF.lock--;
+  PF.raised++;
+  if (PF.check > 0) {
+    if (--PF.check === 0 && fps < PF.before * 1.12) { setPR(Math.min(Q.pr, pixelRatio / 0.8)); PF.lock = 20; PF.slow = 0; return; }
+  }
+  if (fps < 32) {
+    PF.good = 0;
+    if (++PF.slow >= 2 && !PF.lock && !PF.check && pixelRatio > 0.75) {
+      if (PF.raised < 6) PF.wait = Math.min(80, PF.wait * 2); // 戻したらまた重くなった：次は長めに待つ
+      PF.before = fps; PF.slow = 0; PF.check = 2; setPR(Math.max(0.75, pixelRatio * 0.8));
     }
-  } else fpsLast = now;
+  } else {
+    PF.slow = 0;
+    if (fps > 50 && pixelRatio < Q.pr) { if (++PF.good >= PF.wait) { PF.good = 0; PF.raised = 0; setPR(Math.min(Q.pr, pixelRatio / 0.8)); } } else PF.good = 0;
+  }
 }
 requestAnimationFrame(frame);
 })();
